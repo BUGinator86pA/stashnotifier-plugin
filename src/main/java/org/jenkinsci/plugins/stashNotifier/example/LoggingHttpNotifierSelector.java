@@ -1,7 +1,7 @@
 package org.jenkinsci.plugins.stashNotifier.example;
 
-import org.jenkinsci.plugins.stashNotifier.HttpNotifier;
-import org.jenkinsci.plugins.stashNotifier.HttpNotifierSelector;
+import org.jenkinsci.plugins.stashNotifier.Notifiers.HttpNotifier;
+import org.jenkinsci.plugins.stashNotifier.NotifierSelectors.HttpNotifierSelector;
 import org.jenkinsci.plugins.stashNotifier.SelectionContext;
 
 import edu.umd.cs.findbugs.annotations.NonNull;

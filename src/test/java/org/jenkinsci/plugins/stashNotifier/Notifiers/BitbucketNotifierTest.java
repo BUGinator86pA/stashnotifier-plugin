@@ -1,6 +1,7 @@
-package org.jenkinsci.plugins.stashNotifier;
+package org.jenkinsci.plugins.stashNotifier.Notifiers;
 
 import com.cloudbees.plugins.credentials.CredentialsProvider;
+import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.EnvVars;
 import hudson.FilePath;
 import hudson.model.AbstractBuild;
@@ -13,7 +14,7 @@ import hudson.plugins.git.util.Build;
 import hudson.plugins.git.util.BuildData;
 import hudson.util.Secret;
 import jenkins.model.Jenkins;
-import net.sf.json.JSONObject;
+import org.acegisecurity.Authentication;
 import org.apache.http.StatusLine;
 import org.apache.http.client.config.CookieSpecs;
 import org.apache.http.client.config.RequestConfig;
@@ -23,11 +24,9 @@ import org.apache.http.client.methods.HttpUriRequest;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClientBuilder;
+import org.jenkinsci.plugins.stashNotifier.*;
+import org.jenkinsci.plugins.stashNotifier.BitbucketInfo.BitbucketUrlInfo;
 import org.jenkinsci.plugins.tokenmacro.TokenMacro;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 
 import java.io.File;
 import java.io.PrintStream;
@@ -36,9 +35,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
-import org.springframework.security.core.Authentication;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
@@ -51,22 +53,22 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-class DefaultApacheHttpNotifierTest {
+public class BitbucketNotifierTest {
 
-    private static final String SHA_1 = "1234567890123456789012345678901234567890";
+    final static String sha1 = "1234567890123456789012345678901234567890";
     private static CloseableHttpClient client;
     private static MockedStatic<Jenkins> mockedJenkins;
     private static MockedStatic<CredentialsProvider> mockedCredentialsProvider;
     private static MockedStatic<Secret> mockedSecret;
     private static MockedStatic<HttpClientBuilder> mockedStaticHttpClientBuilder;
     private static MockedStatic<TokenMacro> mockedTokenMacro;
-    private final HttpNotifier httpNotifier = new DefaultApacheHttpNotifier();
+    private final HttpNotifier httpNotifier = new BitbucketHttpNotifier();
 
     private static BuildListener buildListener;
     private HttpClientBuilder httpClientBuilder;
 
     @BeforeAll
-    static void beforeAll() throws Exception {
+    public static void beforeAll() throws Exception {
         mockedSecret = mockStatic(Secret.class);
         mockedJenkins = mockStatic(Jenkins.class);
         mockedStaticHttpClientBuilder = mockStatic(HttpClientBuilder.class);
@@ -100,13 +102,13 @@ class DefaultApacheHttpNotifierTest {
         when(jenkins.getRootUrl()).thenReturn("http://localhost/");
         when(build.getEnvironment(buildListener)).thenReturn(environment);
         when(action.getLastBuiltRevision()).thenReturn(revision);
-        when(revision.getSha1String()).thenReturn(SHA_1);
+        when(revision.getSha1String()).thenReturn(sha1);
         doReturn(project).when(build).getProject();
         doReturn(project).when(run).getParent();
         when(build.getFullDisplayName()).thenReturn("foo");
         when(build.getUrl()).thenReturn("foo");
         when(build.getActions(BuildData.class)).thenReturn(actions);
-        when(environment.expand(anyString())).thenReturn(SHA_1);
+        when(environment.expand(anyString())).thenReturn(sha1);
         when(buildListener.getLogger()).thenReturn(logger);
         when(Secret.fromString("tiger")).thenReturn(secret);
         when(Secret.toString(secret)).thenReturn("tiger");
@@ -118,7 +120,7 @@ class DefaultApacheHttpNotifierTest {
         when(lastBuild.getMarked()).thenReturn(revision);
 
         when(TokenMacro.expandAll(build, buildListener, "test-project")).thenReturn("prepend-key");
-        when(CredentialsProvider.lookupCredentialsInItemGroup(
+        when(CredentialsProvider.lookupCredentials(
                 any(),
                 any(ItemGroup.class),
                 any(Authentication.class),
@@ -127,7 +129,7 @@ class DefaultApacheHttpNotifierTest {
     }
 
     @AfterAll
-    static void afterAll() {
+    public static void afterAll() {
         mockedJenkins.close();
         mockedCredentialsProvider.close();
         mockedSecret.close();
@@ -136,40 +138,38 @@ class DefaultApacheHttpNotifierTest {
     }
 
     @BeforeEach
-    void beforeEach() {
+    public void beforeEach() {
         httpClientBuilder = mock(HttpClientBuilder.class);
         when(HttpClientBuilder.create()).thenReturn(httpClientBuilder);
         when(httpClientBuilder.build()).thenReturn(client);
     }
 
-    private NotificationResult notifyStash(int statusCode) throws Exception {
-        PrintStream logger = mock(PrintStream.class);
-        URI uri = BuildStatusUriFactory.create("http://localhost", "df02f57eea1cda72fa2412102f061dd7f6188e98");
-        when(buildListener.getLogger()).thenReturn(logger);
-        CloseableHttpResponse resp = mock(CloseableHttpResponse.class);
-        StatusLine sl = mock(StatusLine.class);
-        when(sl.getStatusCode()).thenReturn(statusCode);
-        when(resp.getStatusLine()).thenReturn(sl);
-        when(resp.getEntity()).thenReturn(new StringEntity(""));
-        when(client.execute(any(HttpPost.class))).thenReturn(resp);
-        return httpNotifier.send(uri, new JSONObject(), new NotificationSettings(false, null), new NotificationContext(logger, "some-build#15"));
+    @Test
+    public void notifyStash_noSlug_success() throws Exception {
+        NotificationResult notificationResult = notifyStash(204, "", "");
+        assertThat(notificationResult.getSuccess(), is(true));
     }
 
     @Test
-    void notifyStash_success() throws Exception {
-        NotificationResult notificationResult = notifyStash(204);
-        assertThat(notificationResult.indicatesSuccess, is(true));
+    public void notifyStash_noSlug_fail() throws Exception {
+        NotificationResult notificationResult = notifyStash(400, "", "");
+        assertThat(notificationResult.getSuccess(), is(false));
+    }
+    @Test
+    public void notifyStash_Slug_success() throws Exception {
+        NotificationResult notificationResult = notifyStash(204, "testProject", "someslug");
+        assertThat(notificationResult.getSuccess(), is(true));
     }
 
     @Test
-    void notifyStash_fail() throws Exception {
-        NotificationResult notificationResult = notifyStash(400);
-        assertThat(notificationResult.indicatesSuccess, is(false));
+    public void notifyStash_Slug_fail() throws Exception {
+        NotificationResult notificationResult = notifyStash(400, "testProject", "someslug");
+        assertThat(notificationResult.getSuccess(), is(false));
     }
 
     @Test
-    void notifyStashUsesRequestParameters() throws Exception {
-        notifyStash(204);
+    public void notifyStashUsesRequestParametersNoSlug() throws Exception {
+        notifyStash(204, "", "");
 
         final ArgumentCaptor<RequestConfig> captor = ArgumentCaptor.forClass(RequestConfig.class);
         verify(httpClientBuilder).setDefaultRequestConfig(captor.capture());
@@ -179,5 +179,34 @@ class DefaultApacheHttpNotifierTest {
         assertThat(config.getConnectTimeout(), is(60_000));
         assertThat(config.getConnectionRequestTimeout(), is(60_000));
         assertThat(config.getCookieSpec(), is(CookieSpecs.STANDARD));
+    }
+
+    @Test
+    public void notifyStashUsesRequestParametersSlug() throws Exception {
+        notifyStash(204, "testProject", "someslug");
+
+        final ArgumentCaptor<RequestConfig> captor = ArgumentCaptor.forClass(RequestConfig.class);
+        verify(httpClientBuilder).setDefaultRequestConfig(captor.capture());
+
+        final RequestConfig config = captor.getValue();
+        assertThat(config.getSocketTimeout(), is(60_000));
+        assertThat(config.getConnectTimeout(), is(60_000));
+        assertThat(config.getConnectionRequestTimeout(), is(60_000));
+        assertThat(config.getCookieSpec(), is(CookieSpecs.STANDARD));
+    }
+
+    @NonNull
+    private NotificationResult notifyStash(int statusCode, String projectKey, String repoSlug) throws Exception {
+        PrintStream logger = mock(PrintStream.class);
+        URI uri = BuildStatusUriFactory.create(new BitbucketUrlInfo("http://localhost", "df02f57eea1cda72fa2412102f061dd7f6188e98", projectKey, repoSlug));
+        when(buildListener.getLogger()).thenReturn(logger);
+        CloseableHttpResponse resp = mock(CloseableHttpResponse.class);
+        StatusLine sl = mock(StatusLine.class);
+        when(sl.getStatusCode()).thenReturn(statusCode);
+        when(resp.getStatusLine()).thenReturn(sl);
+        when(resp.getEntity()).thenReturn(new StringEntity(""));
+        when(client.execute(any(HttpPost.class))).thenReturn(resp);
+        BuildInformation information = new BuildInformation("1", 30000, BitbucketBuildState.SUCCESSFUL, "ci-testbuild", uri.toString(), "ci-testbuild", "A Testbuild for Stash/Bitbucket");
+        return httpNotifier.send(uri, new NotificationSettings(false,false, null), new NotificationContext(logger, "some-build#15", information));
     }
 }

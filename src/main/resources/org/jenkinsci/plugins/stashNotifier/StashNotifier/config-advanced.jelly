@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?jelly escape-by-default='true'?>
+<j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form">
+  <f:entry title="Commit SHA-1" field="commitSha1" help="/plugin/stashNotifier/help/config/commitSha1.html">
+    <f:textbox />
+  </f:entry>
+  <f:entry title="Build status" field="buildStatus" help="/plugin/stashNotifier/help/config/buildStatus.html">
+    <f:select />
+  </f:entry>
+  <f:entry title="Ignore unverified SSL certificates" field="ignoreUnverifiedSSLPeer" help="/plugin/stashNotifier/help/config/ignoreUnverifiedSSL.html">
+    <f:checkbox />
+  </f:entry>
+  <f:entry title="Keep repeated builds in Bitbucket" field="includeBuildNumberInKey" help="/plugin/stashNotifier/help/config/includeBuildNumberInKey.html">
+    <f:checkbox />
+  </f:entry>
+  <f:entry title="Override Jenkins project key" field="jenkinsProjectKey" help="/plugin/stashNotifier/help/config/jenkinsProjectKey.html">
+    <f:textbox />
+  </f:entry>
+  <f:entry title="Prepend parent Jenkins project name to key" field="prependJenkinsParentProjectKey" help="/plugin/stashNotifier/help/config/prependJenkinsParentProjectKey.html">
+    <f:checkbox />
+  </f:entry>
+  <f:entry title="Disable INPROGRESS notification" field="disableInProgressNotification" help="/plugin/stashNotifier/help/config/disableInprogressNotification.html">
+    <f:checkbox />
+  </f:entry>
+  <f:entry title="Consider UNSTABLE builds as SUCCESS notification" field="considerUnstableAsSuccess" help="/plugin/stashNotifier/help/config/considerUnstableAsSuccess.html">
+    <f:checkbox />
+  </f:entry>
+</j:jelly>

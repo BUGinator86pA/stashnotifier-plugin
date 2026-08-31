@@ -26,9 +26,7 @@ import com.google.inject.Injector;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.Extension;
 import hudson.FilePath;
-import hudson.EnvVars;
 import hudson.Launcher;
-import hudson.ProxyConfiguration;
 import hudson.model.*;
 import hudson.plugins.git.Revision;
 import hudson.plugins.git.util.BuildData;
@@ -46,31 +44,14 @@ import jenkins.tasks.SimpleBuildStep;
 import net.sf.json.JSONObject;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.text.StringEscapeUtils;
-import org.apache.http.HttpEntity;
-import org.apache.http.HttpHeaders;
-import org.apache.http.HttpHost;
-import org.apache.http.auth.AuthScope;
-import org.apache.http.auth.AuthenticationException;
-import org.apache.http.client.config.CookieSpecs;
-import org.apache.http.client.config.RequestConfig;
-import org.apache.http.client.methods.HttpPost;
-import org.apache.http.config.Registry;
-import org.apache.http.config.RegistryBuilder;
-import org.apache.http.conn.HttpClientConnectionManager;
-import org.apache.http.conn.socket.ConnectionSocketFactory;
-import org.apache.http.conn.socket.PlainConnectionSocketFactory;
-import org.apache.http.conn.ssl.NoopHostnameVerifier;
-import org.apache.http.conn.ssl.SSLConnectionSocketFactory;
-import org.apache.http.conn.ssl.TrustAllStrategy;
-import org.apache.http.entity.StringEntity;
-import org.apache.http.impl.auth.BasicScheme;
-import org.apache.http.impl.client.*;
-import org.apache.http.impl.conn.BasicHttpClientConnectionManager;
-import org.apache.http.ssl.SSLContextBuilder;
-import org.apache.http.ssl.SSLContexts;
 import org.jenkinsci.Symbol;
 import org.jenkinsci.plugins.displayurlapi.DisplayURLProvider;
 import org.jenkinsci.plugins.plaincredentials.StringCredentials;
+import org.jenkinsci.plugins.stashNotifier.BitbucketInfo.BitbucketCloudUrlInfo;
+import org.jenkinsci.plugins.stashNotifier.BitbucketInfo.BitbucketUrlInfo;
+import org.jenkinsci.plugins.stashNotifier.BitbucketInfo.StashUrlInfo;
+import org.jenkinsci.plugins.stashNotifier.NotifierSelectors.HttpNotifierSelector;
+import org.jenkinsci.plugins.stashNotifier.Notifiers.HttpNotifier;
 import org.jenkinsci.plugins.tokenmacro.MacroEvaluationException;
 import org.jenkinsci.plugins.tokenmacro.TokenMacro;
 import org.kohsuke.stapler.*;
@@ -78,22 +59,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import jakarta.inject.Inject;
-import javax.net.ssl.SSLContext;
+
 import java.io.IOException;
 import java.io.PrintStream;
-import java.net.InetSocketAddress;
-import java.net.Proxy;
-import java.net.SocketAddress;
 import java.net.URI;
 import java.net.URL;
-import java.security.KeyManagementException;
-import java.security.KeyStoreException;
-import java.security.NoSuchAlgorithmException;
-import java.security.UnrecoverableKeyException;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.HashSet;
+import java.util.*;
+
 
 /**
  * Notifies a configured Atlassian Bitbucket server instance of build results
@@ -105,15 +77,22 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(StashNotifier.class);
 
-    public static final int MAX_FIELD_LENGTH = 255;
-    public static final int MAX_URL_FIELD_LENGTH = 450;
+  // attributes --------------------------------------------------------------
 
-    // attributes --------------------------------------------------------------
+  /**
+   * if true, we don't need the baseUrl because the cloud URL is always the same
+   */
+  private boolean useBitbucketCloud;
 
-    /**
-     * base url of Bitbucket server, e. g. <tt>http://localhost:7990</tt>.
-     */
-    private String stashServerBaseUrl;
+  /**
+   * base url of Bitbucket server, e. g. <a href="http://localhost:7990"></a>.
+   */
+  private String bitbucketServerBaseUrl;
+
+  /**
+   * workspace in bitbucket cloud
+   */
+  private String bitbucketWorkspace;
 
     /**
      * The id of the credentials to use.
@@ -134,13 +113,15 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
      * specify a specific build state to be pushed.
      * If null, the current build result will be used.
      */
-    private StashBuildState buildStatus;
+  private BitbucketBuildState bitbucketBuildStatus;
+
+  private String buildStatusString;
 
     /**
      * specify a build name to be included in the Bitbucket notification.
      * If null, the usual full project name will be used.
      */
-    private String buildName;
+  private String bitbucketBuildName;
 
     /**
      * specify a build url to be included in the Bitbucket notification.
@@ -154,26 +135,36 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
     private boolean includeBuildNumberInKey;
 
     /**
-     * specify project key manually
+   * specify Bitbucket project key
      */
-    private String projectKey;
+  private String bitbucketProjectKey;
 
     /**
-     * append parent project key to key formation
+   * specify Bitbucket repository slug
      */
-    private boolean prependParentProjectKey;
+  private String bitbucketRepositorySlug;
+
+  /**
+   * specify Jenkins project key manually
+   */
+  private String jenkinsProjectKey;
+
+  /**
+   * append parent Jenkins project key to key formation
+   */
+  private boolean prependJenkinsParentProjectKey;
 
     /**
      * whether to send INPROGRESS notification at the build start
      */
-    private boolean disableInprogressNotification;
+  private boolean disableInProgressNotification;
 
     /**
      * whether to consider UNSTABLE builds as failures or success
      */
     private boolean considerUnstableAsSuccess;
 
-    private JenkinsLocationConfiguration globalConfig;
+  private final JenkinsLocationConfiguration globalConfig;
 
     /**
      * gives us the desired {@link HttpNotifier}. Transient because
@@ -189,32 +180,38 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
     }
 
     StashNotifier(
-            String stashServerBaseUrl,
+          String bitbucketServerBaseUrl,
+          String bitbucketWorkspace,
             String credentialsId,
+          String bitbucketProjectKey,
+          String bitbucketRepositorySlug,
             boolean ignoreUnverifiedSSLPeer,
             String commitSha1,
             String buildStatus,
-            String buildName,
+          String bitbucketBuildName,
             String buildUrl,
             boolean includeBuildNumberInKey,
-            String projectKey,
-            boolean prependParentProjectKey,
-            boolean disableInprogressNotification,
+          String jenkinsProjectKey,
+          boolean prependJenkinsParentProjectKey,
+          boolean disableInProgressNotification,
             boolean considerUnstableAsSuccess,
             JenkinsLocationConfiguration globalConfig
     ) {
         this.globalConfig = globalConfig;
-        setStashServerBaseUrl(stashServerBaseUrl);
+    setBitbucketServerBaseUrl(bitbucketServerBaseUrl);
+    setBitbucketWorkspace(bitbucketWorkspace);
         setCredentialsId(credentialsId);
+    setBitbucketProjectKey(bitbucketProjectKey);
+    setBitbucketRepositorySlug(bitbucketRepositorySlug);
         setIgnoreUnverifiedSSLPeer(ignoreUnverifiedSSLPeer);
         setCommitSha1(commitSha1);
         setBuildStatus(buildStatus);
-        setBuildName(buildName);
+    setBitbucketBuildName(bitbucketBuildName);
         setBuildUrl(buildUrl);
         setIncludeBuildNumberInKey(includeBuildNumberInKey);
-        setProjectKey(projectKey);
-        setPrependParentProjectKey(prependParentProjectKey);
-        setDisableInprogressNotification(disableInprogressNotification);
+    setJenkinsProjectKey(jenkinsProjectKey);
+    setPrependJenkinsParentProjectKey(prependJenkinsParentProjectKey);
+    setDisableInProgressNotification(disableInProgressNotification);
         setConsiderUnstableAsSuccess(considerUnstableAsSuccess);
     }
 
@@ -223,13 +220,31 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
         this.globalConfig = JenkinsLocationConfiguration.get();
     }
 
-    public String getStashServerBaseUrl() {
-        return stashServerBaseUrl;
+  public boolean getUseBitbucketCloud() {
+    return useBitbucketCloud;
     }
 
     @DataBoundSetter
-    public void setStashServerBaseUrl(String stashServerBaseUrl) {
-        this.stashServerBaseUrl = StringUtils.stripEnd(stashServerBaseUrl, "/");
+  public void setUseBitbucketCloud(boolean useBitbucketCloud) {
+    this.useBitbucketCloud = useBitbucketCloud;
+  }
+
+  public String getBitbucketServerBaseUrl() {
+    return bitbucketServerBaseUrl;
+  }
+
+  @DataBoundSetter
+  public void setBitbucketServerBaseUrl(String bitbucketServerBaseUrl) {
+    this.bitbucketServerBaseUrl = StringUtils.trimToNull(StringUtils.stripEnd(bitbucketServerBaseUrl, "/"));
+  }
+
+  public String getBitbucketWorkspace() {
+    return bitbucketWorkspace;
+  }
+
+  @DataBoundSetter
+  public void setBitbucketWorkspace(String bitbucketWorkspace) {
+    this.bitbucketWorkspace = StringUtils.trimToNull(bitbucketWorkspace);
     }
 
     public String getCredentialsId() {
@@ -238,10 +253,10 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
 
     @DataBoundSetter
     public void setCredentialsId(String credentialsId) {
-        this.credentialsId = credentialsId;
+    this.credentialsId = StringUtils.trimToNull(credentialsId);
     }
 
-    public boolean isIgnoreUnverifiedSSLPeer() {
+  public boolean getIgnoreUnverifiedSSLPeer() {
         return ignoreUnverifiedSSLPeer;
     }
 
@@ -256,35 +271,43 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
 
     @DataBoundSetter
     public void setCommitSha1(String commitSha1) {
-        this.commitSha1 = commitSha1;
+    this.commitSha1 = StringUtils.trimToNull(commitSha1);
     }
 
-    public StashBuildState getBuildStatus() {
-        return buildStatus;
+  public BitbucketBuildState getBuildStatus() {
+    return bitbucketBuildStatus;
     }
 
     @DataBoundSetter
     public void setBuildStatus(Object buildStatus) {
-        if (buildStatus instanceof StashBuildState) {
-            this.buildStatus = (StashBuildState) buildStatus;
+    if (buildStatus instanceof BitbucketBuildState) {
+      this.bitbucketBuildStatus = (BitbucketBuildState) buildStatus;
+      setBuildStatusString((BitbucketBuildState) buildStatus);
         } else if (buildStatus instanceof String) {
             try {
-                this.buildStatus = StashBuildState.valueOf((String) buildStatus);
+        this.bitbucketBuildStatus = BitbucketBuildState.valueOf((String) buildStatus);
+        setBuildStatusString((String) buildStatus);
             } catch (Exception e) {
                 // ignore unknown or null values
             }
-        } else {
-            // ignore unknown or null values
         }
     }
 
-    public String getBuildName() {
-        return buildName;
+  protected void setBuildStatusString(String buildStatusString) {
+    this.buildStatusString = StringUtils.trimToNull(buildStatusString);
+  }
+
+  protected void setBuildStatusString(BitbucketBuildState buildStatus) {
+    this.buildStatusString = buildStatus.toString();
+  }
+
+  public String getBitbucketBuildName() {
+    return bitbucketBuildName;
     }
 
     @DataBoundSetter
-    public void setBuildName(String buildName) {
-        this.buildName = buildName;
+  public void setBitbucketBuildName(String bitbucketBuildName) {
+    this.bitbucketBuildName = StringUtils.trimToNull(bitbucketBuildName);
     }
 
     public String getBuildUrl() {
@@ -293,10 +316,10 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
 
     @DataBoundSetter
     public void setBuildUrl(String buildUrl) {
-        this.buildUrl = buildUrl;
+    this.buildUrl = StringUtils.trimToNull(buildUrl);
     }
 
-    public boolean isIncludeBuildNumberInKey() {
+  public boolean getIncludeBuildNumberInKey() {
         return includeBuildNumberInKey;
     }
 
@@ -305,34 +328,52 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
         this.includeBuildNumberInKey = includeBuildNumberInKey;
     }
 
-    public String getProjectKey() {
-        return projectKey;
+  public String getBitbucketProjectKey() {
+    return bitbucketProjectKey;
     }
 
     @DataBoundSetter
-    public void setProjectKey(String projectKey) {
-        this.projectKey = projectKey;
+  public void setBitbucketProjectKey(String bitbucketProjectKey) {
+    this.bitbucketProjectKey = StringUtils.trimToNull(bitbucketProjectKey);
     }
 
-    public boolean isPrependParentProjectKey() {
-        return prependParentProjectKey;
-    }
-
-    @DataBoundSetter
-    public void setPrependParentProjectKey(boolean prependParentProjectKey) {
-        this.prependParentProjectKey = prependParentProjectKey;
-    }
-
-    public boolean isDisableInprogressNotification() {
-        return disableInprogressNotification;
+  public String getBitbucketRepositorySlug() {
+    return bitbucketRepositorySlug;
     }
 
     @DataBoundSetter
-    public void setDisableInprogressNotification(boolean disableInprogressNotification) {
-        this.disableInprogressNotification = disableInprogressNotification;
+  public void setBitbucketRepositorySlug(String repositorySlug) {
+    this.bitbucketRepositorySlug = StringUtils.trimToNull(repositorySlug);
     }
 
-    public boolean isConsiderUnstableAsSuccess() {
+  public String getJenkinsProjectKey() {
+    return jenkinsProjectKey;
+    }
+
+    @DataBoundSetter
+  public void setJenkinsProjectKey(String jenkinsProjectKey) {
+    this.jenkinsProjectKey = StringUtils.trimToNull(jenkinsProjectKey);
+    }
+
+  public boolean getPrependJenkinsParentProjectKey() {
+    return prependJenkinsParentProjectKey;
+  }
+
+  @DataBoundSetter
+  public void setPrependJenkinsParentProjectKey(boolean prependJenkinsParentProjectKey) {
+    this.prependJenkinsParentProjectKey = prependJenkinsParentProjectKey;
+  }
+
+  public boolean getDisableInProgressNotification() {
+      return disableInProgressNotification;
+  }
+
+  @DataBoundSetter
+  public void setDisableInProgressNotification(boolean disableInProgressNotification) {
+    this.disableInProgressNotification = disableInProgressNotification;
+  }
+
+  public boolean getConsiderUnstableAsSuccess() {
         return considerUnstableAsSuccess;
     }
 
@@ -359,35 +400,29 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
 
     @Override
     public boolean prebuild(AbstractBuild<?, ?> build, BuildListener listener) {
-        return disableInprogressNotification || processJenkinsEvent(build, null, listener, StashBuildState.INPROGRESS);
+    return getDisableInProgressNotification() || processJenkinsEvent(build, null, listener, BitbucketBuildState.INPROGRESS);
     }
 
     @Override
-    public boolean requiresWorkspace() {
-        return false;
-    }
-
-    @Override
-    public boolean perform(
-            AbstractBuild<?, ?> build,
-            Launcher launcher,
-            BuildListener listener) {
-        return perform(build, listener, disableInprogressNotification);
+  public boolean perform(AbstractBuild<?, ?> build, Launcher launcher, BuildListener listener) {
+    return perform(build, null, listener, getDisableInProgressNotification());
     }
 
     @Override
     public void perform(@NonNull Run<?, ?> run,
-                        @NonNull EnvVars env,
+                      @NonNull FilePath workspace,
+                      @NonNull Launcher launcher,
                         @NonNull TaskListener listener) {
-        if (!perform(run, listener, false)) {
+    if (!perform(run, workspace, listener, false)) {
             run.setResult(Result.FAILURE);
         }
     }
 
-    private boolean perform(Run<?, ?> run,
-                            TaskListener listener,
+  private boolean perform(@NonNull Run<?, ?> run,
+                          FilePath workspace,
+                          @NonNull TaskListener listener,
                             boolean disableInProgress) {
-        StashBuildState state;
+    BitbucketBuildState state;
 
         PrintStream logger = listener.getLogger();
 
@@ -395,20 +430,23 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
         if (buildResult == null && disableInProgress) {
             return true;
         } else if (buildResult == null) {
-            state = StashBuildState.INPROGRESS;
+      state = BitbucketBuildState.INPROGRESS;
         } else if (buildResult == Result.SUCCESS) {
-            state = StashBuildState.SUCCESSFUL;
-        } else if (buildResult == Result.UNSTABLE && considerUnstableAsSuccess) {
+      state = BitbucketBuildState.SUCCESSFUL;
+    } else if (buildResult == Result.UNSTABLE && getConsiderUnstableAsSuccess()) {
             logger.println("UNSTABLE reported to Bitbucket as SUCCESSFUL");
-            state = StashBuildState.SUCCESSFUL;
-        } else if (buildResult == Result.ABORTED && disableInProgress) {
-            logger.println("ABORTED");
-            return true;
+      state = BitbucketBuildState.SUCCESSFUL;
+    } else if (buildResult == Result.ABORTED) {
+      if(getUseBitbucketCloud()) {
+        state = BitbucketBuildState.STOPPED;
+      } else {
+        state = BitbucketBuildState.FAILED;
+      }
         } else if (buildResult.equals(Result.NOT_BUILT)) {
             logger.println("NOT BUILT");
             return true;
         } else {
-            state = StashBuildState.FAILED;
+      state = BitbucketBuildState.FAILED;
         }
 
         return processJenkinsEvent(run, null, listener, state);
@@ -419,7 +457,7 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
      *
      * @return Root URL contained in the global config
      */
-    private String getRootUrl() {
+  private String getJenkinsRootUrl() {
         Jenkins instance = Jenkins.get();
 
         return (instance.getRootUrl() != null) ? instance.getRootUrl() : globalConfig.getUrl();
@@ -436,17 +474,12 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
      * @return always true in order not to abort the Job in case of
      * notification failures
      */
-    private boolean processJenkinsEvent(
-            final Run<?, ?> run,
-            final FilePath workspace,
-            final TaskListener listener,
-            final StashBuildState state) {
-
+  private boolean processJenkinsEvent(final Run<?, ?> run, final FilePath workspace, @NonNull final TaskListener listener, final BitbucketBuildState state) {
         PrintStream logger = listener.getLogger();
 
         // Exit if Jenkins root URL is not configured. Bitbucket run API
         // requires valid link to run in CI system.
-        if (getRootUrl() == null) {
+    if (getJenkinsRootUrl() == null) {
             logger.println("Cannot notify Bitbucket! (Jenkins Root URL not configured)");
             return true;
         }
@@ -454,19 +487,15 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
         Collection<String> commitSha1s = lookupCommitSha1s(run, workspace, listener);
         for (String commitSha1 : commitSha1s) {
             try {
-                NotificationResult result
-                        = notifyStash(logger, run, commitSha1, listener, state);
-                if (result.indicatesSuccess) {
+        NotificationResult result = notifyBitbucket(logger, run, commitSha1, listener, state);
+
+        if (result.getSuccess()) {
                     logger.println("Notified Bitbucket for commit with id " + commitSha1);
                 } else {
-                    logger.println(
-                            "Failed to notify Bitbucket for commit "
-                                    + commitSha1
-                                    + " (" + result.message + ")");
+          logger.println("Failed to notify Bitbucket for commit " + commitSha1 + " (" + result.getMessage() + ")");
                 }
             } catch (Exception e) {
-                logger.println("Caught exception while notifying Bitbucket with id "
-                        + commitSha1);
+        logger.println("Caught exception while notifying Bitbucket with id " + commitSha1);
                 LOGGER.error("{} failed to notify Bitbucket for {}", idOf(run), commitSha1, e);
             }
         }
@@ -476,19 +505,15 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
         return true;
     }
 
-    protected Collection<String> lookupCommitSha1s(
-            @SuppressWarnings("rawtypes") Run run,
-            FilePath workspace,
-            TaskListener listener) {
-
-        if (commitSha1 != null && commitSha1.trim().length() > 0) {
+  protected Collection<String> lookupCommitSha1s(@SuppressWarnings("rawtypes") Run run, FilePath workspace, TaskListener listener) {
+    if (getCommitSha1() != null) {
             PrintStream logger = listener.getLogger();
 
             try {
                 if (run instanceof AbstractBuild) {
-                    return Collections.singletonList(TokenMacro.expandAll((AbstractBuild<?, ?>) run, listener, commitSha1));
+          return Collections.singletonList(TokenMacro.expandAll((AbstractBuild<?, ?>) run, listener, getCommitSha1()));
                 } else {
-                    return Collections.singletonList(TokenMacro.expandAll(run, workspace, listener, commitSha1));
+          return Collections.singletonList(TokenMacro.expandAll(run, workspace, listener, getCommitSha1()));
                 }
             } catch (IOException | InterruptedException | MacroEvaluationException e) {
                 logger.println("Unable to expand commit SHA value");
@@ -524,120 +549,6 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
         return sha1s;
     }
 
-    /**
-     * Returns the HttpClient through which the REST call is made. Uses an
-     * unsafe TrustStrategy in case the user specified a HTTPS URL and
-     * set the ignoreUnverifiedSSLPeer flag.
-     * @see DefaultApacheHttpNotifier#getHttpClient(PrintStream, URI, boolean)
-     */
-    @Deprecated
-    protected CloseableHttpClient getHttpClient(PrintStream logger, Run<?, ?> run, String stashServer) throws Exception {
-        DescriptorImpl globalSettings = getDescriptor();
-
-        final int timeoutInMilliseconds = 60_000;
-
-        RequestConfig.Builder requestBuilder = RequestConfig.custom()
-                                            .setSocketTimeout(timeoutInMilliseconds)
-                                            .setConnectTimeout(timeoutInMilliseconds)
-                                            .setConnectionRequestTimeout(timeoutInMilliseconds)
-                                            .setCookieSpec(CookieSpecs.STANDARD);
-
-        HttpClientBuilder clientBuilder = HttpClients.custom();
-        clientBuilder.setDefaultRequestConfig(requestBuilder.build());
-
-        URL url = new URL(stashServer);
-        boolean ignoreUnverifiedSSL = ignoreUnverifiedSSLPeer || globalSettings.isIgnoreUnverifiedSsl();
-
-        if (url.getProtocol().equals("https") && ignoreUnverifiedSSL) {
-            // add unsafe trust manager to avoid thrown SSLPeerUnverifiedException
-            try {
-                SSLContext sslContext = buildSslContext(ignoreUnverifiedSSL, null);
-                SSLConnectionSocketFactory sslConnSocketFactory = new SSLConnectionSocketFactory(
-                        sslContext,
-                        new String[]{"TLSv1", "TLSv1.1", "TLSv1.2"},
-                        null,
-                        NoopHostnameVerifier.INSTANCE
-                );
-                clientBuilder.setSSLSocketFactory(sslConnSocketFactory);
-
-                Registry<ConnectionSocketFactory> registry = RegistryBuilder.<ConnectionSocketFactory>create()
-                        .register("https", sslConnSocketFactory)
-                        .register("http", PlainConnectionSocketFactory.INSTANCE)
-                        .build();
-
-                HttpClientConnectionManager connectionManager = new BasicHttpClientConnectionManager(registry);
-                clientBuilder.setConnectionManager(connectionManager);
-            } catch (NoSuchAlgorithmException nsae) {
-                logger.println("Could not establish SSL context");
-                LOGGER.error("{} could not establish SSL context", idOf(run), nsae);
-            } catch (KeyManagementException | KeyStoreException e) {
-                logger.println("Could not initialize SSL context");
-                LOGGER.error("{} could not initialize SSL context", idOf(run), e);
-            }
-        }
-
-        // Configure the proxy, if needed
-        // Using the Jenkins methods handles the noProxyHost settings
-        configureProxy(clientBuilder, url);
-
-        return clientBuilder.build();
-    }
-
-    /**
-     * Helper in place to allow us to define out HttpClient SSL context
-     * @see DefaultApacheHttpNotifier#buildSslContext(boolean, Credentials)
-     */
-    @Deprecated
-    private SSLContext buildSslContext(boolean ignoreUnverifiedSSL, Credentials credentials) throws UnrecoverableKeyException, NoSuchAlgorithmException, KeyStoreException, KeyManagementException {
-        SSLContextBuilder contextBuilder = SSLContexts.custom();
-        contextBuilder.setProtocol("TLS");
-        if (credentials instanceof CertificateCredentials) {
-            contextBuilder.loadKeyMaterial(
-                    ((CertificateCredentials) credentials).getKeyStore(),
-                    ((CertificateCredentials) credentials).getPassword().getPlainText().toCharArray());
-        }
-        if (ignoreUnverifiedSSL) {
-            contextBuilder.loadTrustMaterial(null, TrustAllStrategy.INSTANCE);
-        }
-        return contextBuilder.build();
-    }
-
-    /**
-     * @see DefaultApacheHttpNotifier#configureProxy(HttpClientBuilder, URL)
-     */
-    @Deprecated
-    private void configureProxy(HttpClientBuilder builder, URL url) {
-        Jenkins jenkins = Jenkins.get();
-        ProxyConfiguration proxyConfig = jenkins.proxy;
-        if (proxyConfig == null) {
-            return;
-        }
-
-        Proxy proxy = proxyConfig.createProxy(url.getHost());
-        if (proxy == null || proxy.type() != Proxy.Type.HTTP) {
-            return;
-        }
-
-        SocketAddress addr = proxy.address();
-        if (!(addr instanceof InetSocketAddress)) {
-            return;
-        }
-
-        InetSocketAddress proxyAddr = (InetSocketAddress) addr;
-        HttpHost proxyHost = new HttpHost(proxyAddr.getAddress().getHostAddress(), proxyAddr.getPort());
-        builder.setProxy(proxyHost);
-
-        String proxyUser = proxyConfig.getUserName();
-        if (proxyUser != null) {
-            String proxyPass = proxyConfig.getPassword();
-            BasicCredentialsProvider cred = new BasicCredentialsProvider();
-            cred.setCredentials(new AuthScope(proxyHost),
-                    new org.apache.http.auth.UsernamePasswordCredentials(proxyUser, proxyPass));
-            builder.setDefaultCredentialsProvider(cred)
-                    .setProxyAuthenticationStrategy(new ProxyAuthenticationStrategy());
-        }
-    }
-
     @Override
     public DescriptorImpl getDescriptor() {
         // see Descriptor javadoc for more about what a descriptor is.
@@ -646,8 +557,7 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
 
     @Symbol({"notifyBitbucket", "notifyStash"})
     @Extension
-    public static final class DescriptorImpl
-            extends BuildStepDescriptor<Publisher> {
+  public static final class DescriptorImpl extends BuildStepDescriptor<Publisher> {
 
         /**
          * To persist global configuration information,
@@ -657,52 +567,33 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
          * If you don't want fields to be persisted, use <tt>transient</tt>.
          */
 
-        private boolean considerUnstableAsSuccess;
+    private String bitbucketRootUrl;
         private String credentialsId;
-        private boolean disableInprogressNotification;
+    private boolean useBitbucketCloud;
+    private boolean considerUnstableAsSuccess;
+    private boolean disableInProgressNotification;
         private boolean ignoreUnverifiedSsl;
         private boolean includeBuildNumberInKey;
-        private boolean prependParentProjectKey;
-        private String stashRootUrl;
+    private boolean prependJenkinsParentProjectKey;
 
         public DescriptorImpl() {
             this(true);
         }
 
-        protected DescriptorImpl(boolean load) {
+    DescriptorImpl(boolean load) {
             if (load) load();
         }
 
-        public ListBoxModel doFillCredentialsIdItems(@AncestorInPath Item project, @QueryParameter String credentialsId) {
-            final StandardListBoxModel result = new StandardListBoxModel();
-            final AccessControlled accessControlled = (project == null ? Jenkins.get() : project);
-
-            if (!accessControlled.hasPermission(Item.CONFIGURE)) {
-                return result.includeCurrentValue(credentialsId);
+    public boolean getUseBitbucketCloud() {
+      return useBitbucketCloud;
             }
 
-            if (project != null) {
-                return new StandardListBoxModel()
-                        .includeEmptyValue()
-                        .includeMatchingAs(ACL.SYSTEM,
-                                project,
-                                StandardCredentials.class,
-                                Collections.emptyList(),
-                                new StashCredentialMatcher())
-                        .includeCurrentValue(credentialsId);
-            } else {
-                return result.includeEmptyValue()
-                        .includeEmptyValue()
-                        .includeMatchingAs(ACL.SYSTEM,
-                                Jenkins.get(),
-                                StandardCredentials.class,
-                                Collections.emptyList(),
-                                new StashCredentialMatcher())
-                        .includeCurrentValue(credentialsId);
-            }
+    @DataBoundSetter
+    public void setUseBitbucketCloud(boolean useBitbucketCloud) {
+      this.useBitbucketCloud = useBitbucketCloud;
         }
 
-        public boolean isConsiderUnstableAsSuccess() {
+        public boolean getConsiderUnstableAsSuccess() {
             return considerUnstableAsSuccess;
         }
 
@@ -720,16 +611,16 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
             this.credentialsId = StringUtils.trimToNull(credentialsId);
         }
 
-        public boolean isDisableInprogressNotification() {
-            return disableInprogressNotification;
+    public boolean getDisableInProgressNotification() {
+      return disableInProgressNotification;
         }
 
         @DataBoundSetter
-        public void setDisableInprogressNotification(boolean disableInprogressNotification) {
-            this.disableInprogressNotification = disableInprogressNotification;
+    public void setDisableInProgressNotification(boolean disableInProgressNotification) {
+      this.disableInProgressNotification = disableInProgressNotification;
         }
 
-        public boolean isIgnoreUnverifiedSsl() {
+    public boolean getIgnoreUnverifiedSsl() {
             return ignoreUnverifiedSsl;
         }
 
@@ -738,7 +629,7 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
             this.ignoreUnverifiedSsl = ignoreUnverifiedSsl;
         }
 
-        public boolean isIncludeBuildNumberInKey() {
+    public boolean getIncludeBuildNumberInKey() {
             return includeBuildNumberInKey;
         }
 
@@ -747,22 +638,22 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
             this.includeBuildNumberInKey = includeBuildNumberInKey;
         }
 
-        public boolean isPrependParentProjectKey() {
-            return prependParentProjectKey;
+    public boolean getPrependJenkinsParentProjectKey() {
+      return prependJenkinsParentProjectKey;
         }
 
         @DataBoundSetter
-        public void setPrependParentProjectKey(boolean prependParentProjectKey) {
-            this.prependParentProjectKey = prependParentProjectKey;
+    public void setPrependJenkinsParentProjectKey(boolean prependJenkinsParentProjectKey) {
+      this.prependJenkinsParentProjectKey = prependJenkinsParentProjectKey;
         }
 
-        public String getStashRootUrl() {
-            return stashRootUrl;
+    public String getBitbucketRootUrl() {
+      return bitbucketRootUrl;
         }
 
         @DataBoundSetter
-        public void setStashRootUrl(String stashRootUrl) {
-            this.stashRootUrl = StringUtils.trimToNull(stashRootUrl);
+    public void setBitbucketRootUrl(String bitbucketRootUrl) {
+      this.bitbucketRootUrl = StringUtils.trimToNull(bitbucketRootUrl);
         }
 
         public FormValidation doCheckCredentialsId(@QueryParameter String value, @AncestorInPath Item project) {
@@ -773,33 +664,67 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
             }
         }
 
-
-        public FormValidation doCheckStashServerBaseUrl(@QueryParameter String value) {
+    public FormValidation doCheckBitbucketServerBaseUrl(@QueryParameter String value, @QueryParameter boolean useBitbucketCloud) {
+      if(useBitbucketCloud) {
+        return FormValidation.ok();
+      }
             // calculate effective url from global and local config
-            String url = value;
-            if ((url != null) && (!url.trim().isEmpty())) {
-                url = url.trim();
-            } else {
-                url = stashRootUrl != null ? stashRootUrl.trim() : null;
+      String url = StringUtils.trimToNull(value);
+      if (url == null ) {
+        url = getBitbucketRootUrl() != null ? StringUtils.trimToNull(getBitbucketRootUrl()) : null;
             }
 
-            if ((url == null) || url.isEmpty()) {
-                return FormValidation.error(
-                        "Please specify a valid URL here or in the global "
-                                + "configuration");
+      if (url == null) {
+        return FormValidation.error("Please specify a valid URL here or in the global configuration");
             } else {
                 try {
                     new URL(url);
                     return FormValidation.ok();
                 } catch (Exception e) {
-                    return FormValidation.error(
-                            "Please specify a valid URL here or in the global "
-                                    + "configuration!");
-                }
+          return FormValidation.error("Please specify a valid URL here or in the global configuration!");
+        }
+      }
+    }
+
+    public ListBoxModel doFillCredentialsIdItems(@AncestorInPath Item project, @QueryParameter String credentialsId) {
+      final StandardListBoxModel result = new StandardListBoxModel();
+      final AccessControlled accessControlled = (project == null ? Jenkins.get() : project);
+
+      if (!accessControlled.hasPermission(Item.CONFIGURE)) {
+        return result.includeCurrentValue(credentialsId);
+      }
+
+      if (project != null) {
+        return result.includeEmptyValue()
+          .includeMatchingAs(ACL.SYSTEM2,
+            project,
+            StandardCredentials.class,
+            Collections.emptyList(),
+            new StashCredentialMatcher())
+          .includeCurrentValue(credentialsId);
+      } else {
+        return result.includeEmptyValue()
+          .includeMatchingAs(ACL.SYSTEM2,
+            Jenkins.get(),
+            StandardCredentials.class,
+            Collections.emptyList(),
+            new StashCredentialMatcher())
+          .includeCurrentValue(credentialsId);
+      }
             }
+
+    public ListBoxModel doFillBuildStatusItems(@AncestorInPath Item project, @QueryParameter String buildStatus) {
+      ListBoxModel result = new ListBoxModel();
+
+      result.add("<automatic>", "");
+      result.add(BitbucketBuildState.SUCCESSFUL.toString(), BitbucketBuildState.SUCCESSFUL.toString());
+      result.add(BitbucketBuildState.INPROGRESS.toString(), BitbucketBuildState.INPROGRESS.toString());
+      result.add(BitbucketBuildState.FAILED.toString(), BitbucketBuildState.FAILED.toString());
+      result.add(BitbucketBuildState.STOPPED.toString(), BitbucketBuildState.STOPPED.toString());
+
+      return result;
         }
 
-        @SuppressWarnings("rawtypes")
         @Override
         public boolean isApplicable(Class<? extends AbstractProject> aClass) {
             return true;
@@ -818,11 +743,11 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
 
             this.considerUnstableAsSuccess = false;
             this.credentialsId = null;
-            this.disableInprogressNotification = false;
+            this.disableInProgressNotification = false;
             this.ignoreUnverifiedSsl = false;
             this.includeBuildNumberInKey = false;
-            this.prependParentProjectKey = false;
-            this.stashRootUrl = null;
+            this.prependJenkinsParentProjectKey = false;
+            this.bitbucketRootUrl = null;
 
             req.bindJSON(this, formData);
 
@@ -844,35 +769,39 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
      * @param listener   the run listener for logging
      * @param state      the state of the build as defined by the Bitbucket API.
      */
-    protected NotificationResult notifyStash(
-            final PrintStream logger,
-            final Run<?, ?> run,
-            final String commitSha1,
-            final TaskListener listener,
-            final StashBuildState state) {
-        StashBuildState buildStatus = getPushedBuildStatus(state);
-        JSONObject payload = createNotificationPayload(run, buildStatus, listener);
+  protected NotificationResult notifyBitbucket(final PrintStream logger, final Run<?, ?> run, final String commitSha1,
+          final TaskListener listener, final BitbucketBuildState state) {
 
-        String stashURL = expandStashURL(run, listener);
+    Credentials usernamePasswordCredentials = getCredentials(UsernamePasswordCredentials.class, run.getParent());
+    Credentials stringCredentials = getCredentials(StringCredentials.class, run.getParent());
 
-        logger.println("Notifying Bitbucket at \"" + stashURL + "\"");
+    URI uri;
 
-        Credentials usernamePasswordCredentials
-                = getCredentials(UsernamePasswordCredentials.class, run.getParent());
-        Credentials stringCredentials
-                = getCredentials(StringCredentials.class, run.getParent());
+    if(getUseBitbucketCloud()) {
+      uri = BuildStatusUriFactory.create(new BitbucketCloudUrlInfo(commitSha1, null, getBitbucketRepositorySlug(), getBitbucketWorkspace()));
+    } else {
+      String bitbucketURL = expandBitbucketURL(run, listener);
+      if(getBitbucketProjectKey() != null && getBitbucketRepositorySlug() != null) {
+        uri = BuildStatusUriFactory.create(new BitbucketUrlInfo(bitbucketURL, commitSha1, getBitbucketProjectKey(), getBitbucketRepositorySlug()));
+      }
+      else {
+        uri = BuildStatusUriFactory.create(new StashUrlInfo(bitbucketURL, commitSha1));
+      }
+    }
 
-        URI uri = BuildStatusUriFactory.create(stashURL, commitSha1);
-        NotificationSettings settings = new NotificationSettings(
-                ignoreUnverifiedSSLPeer || getDescriptor().isIgnoreUnverifiedSsl(),
+    BuildInformation buildInformation = new BuildInformation(run.getId(), run.getDuration(),
+                                            getPushedBuildStatus(state), getBuildKey(run, listener), getBuildUrl(run),
+      getBitbucketBuildName(run), getBuildDescription(run, state));
+
+    NotificationSettings settings = new NotificationSettings(getUseBitbucketCloud(), getIgnoreUnverifiedSSLPeer(),
                 stringCredentials != null ? stringCredentials : usernamePasswordCredentials
         );
-        NotificationContext context = new NotificationContext(
-                logger,
-                run.getExternalizableId()
-        );
-        HttpNotifier notifier = getHttpNotifierSelector().select(new SelectionContext(run.getParent().getFullName()));
-        return notifier.send(uri, payload, settings, context);
+
+    NotificationContext context = new NotificationContext(logger, run.getExternalizableId(), buildInformation);
+
+    HttpNotifier notifier = getHttpNotifierSelector().select(new SelectionContext(run.getParent().getFullName(), getUseBitbucketCloud(), getBitbucketProjectKey(), getBitbucketRepositorySlug()));
+
+    return notifier.send(uri, settings, context);
     }
 
     /**
@@ -883,7 +812,6 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
      * @return The first credentials of the given type that are found within the project hierarchy, or null otherwise.
      */
     private <T extends Credentials> T getCredentials(final Class<T> clazz, final Item project) {
-
         T credentials = null;
 
         if (clazz == CertificateCredentials.class) {
@@ -893,7 +821,7 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
         String credentialsId = getCredentialsId();
         if (StringUtils.isNotBlank(credentialsId) && clazz != null && project != null) {
             credentials = CredentialsMatchers.firstOrNull(
-                    CredentialsProvider.lookupCredentials(clazz, project, ACL.SYSTEM, new ArrayList<>()),
+              CredentialsProvider.lookupCredentialsInItem(clazz, project, ACL.SYSTEM2, new ArrayList<>()),
                     CredentialsMatchers.withId(credentialsId));
         }
 
@@ -913,138 +841,6 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
     }
 
     /**
-     * Returns the build state to be pushed. This will select the specifically overwritten build state
-     * or the current build state else.
-     *
-     * @param currentBuildStatus the state of the current build
-     * @return the current build status
-     */
-    protected StashBuildState getPushedBuildStatus(StashBuildState currentBuildStatus) {
-        if (buildStatus != null) {
-            return buildStatus;
-        } else {
-            return currentBuildStatus;
-        }
-    }
-
-    /**
-     * Returns the HTTP POST request ready to be sent to the Bitbucket build API for
-     * the given run and change set.
-     *
-     * @see DefaultApacheHttpNotifier#createRequest(URI, JSONObject, Credentials, NotificationContext)
-     * @deprecated in favor of method overload
-     * @param stashBuildNotificationEntity a entity containing the parameters for Bitbucket
-     * @param commitSha1                   the SHA1 of the commit that was built
-     * @param url                           Bitbucket URL
-     * @return the HTTP POST request to the Bitbucket build API
-     */
-    protected HttpPost createRequest(
-            final HttpEntity stashBuildNotificationEntity,
-            final Item project,
-            final String commitSha1,
-            final String url) throws AuthenticationException {
-
-        HttpPost req = new HttpPost(
-                url
-                        + "/rest/build-status/1.0/commits/"
-                        + commitSha1);
-
-        // If we have a credential defined then we need to determine if it
-        // is a basic auth
-        UsernamePasswordCredentials usernamePasswordCredentials
-                = getCredentials(UsernamePasswordCredentials.class, project);
-
-        if (usernamePasswordCredentials != null) {
-            req.addHeader(new BasicScheme().authenticate(
-                    new org.apache.http.auth.UsernamePasswordCredentials(
-                            usernamePasswordCredentials.getUsername(),
-                            usernamePasswordCredentials.getPassword().getPlainText()),
-                    req,
-                    null));
-        }
-
-        req.addHeader(HttpHeaders.CONTENT_TYPE, "application/json");
-        req.setEntity(stashBuildNotificationEntity);
-
-        return req;
-    }
-
-    private String expandStashURL(Run<?, ?> run, final TaskListener listener) {
-        String url = stashServerBaseUrl;
-        DescriptorImpl descriptor = getDescriptor();
-        if (url == null || url.isEmpty()) {
-            url = descriptor.getStashRootUrl();
-        }
-
-        try {
-            if (!(run instanceof AbstractBuild<?, ?>)) {
-                url = TokenMacro.expandAll(run, new FilePath(run.getRootDir()), listener, url);
-            } else {
-                url = TokenMacro.expandAll((AbstractBuild<?, ?>) run, listener, url);
-            }
-
-        } catch (IOException | InterruptedException | MacroEvaluationException ex) {
-            PrintStream logger = listener.getLogger();
-            logger.println("Unable to expand Bitbucket server URL");
-            LOGGER.error("{} unable to expand Bitbucket server URL", idOf(run), ex);
-        }
-        return url;
-    }
-
-    /**
-     * Returns the HTTP POST entity body with the JSON representation of the
-     * run result to be sent to the Bitbucket build API.
-     *
-     * @see #createNotificationPayload(Run, StashBuildState, TaskListener)
-     * @deprecated in favor of client-agnostic methods
-     * @param run the run to notify Bitbucket of
-     * @return HTTP entity body for POST to Bitbucket build API
-     */
-    @Deprecated
-    private HttpEntity newStashBuildNotificationEntity(
-            final Run<?, ?> run,
-            final StashBuildState state,
-            TaskListener listener) {
-
-        JSONObject json = createNotificationPayload(run, state, listener);
-        return new StringEntity(json.toString(), "UTF-8");
-    }
-
-    /**
-     * Returns the HTTP POST entity body with the JSON representation of the
-     * run result to be sent to the Bitbucket build API.
-     *
-     * @param run the run to notify Bitbucket of
-     * @return JSON body for POST to Bitbucket build API
-     */
-    private JSONObject createNotificationPayload(
-            final Run<?, ?> run,
-            final StashBuildState state,
-            TaskListener listener) {
-
-        JSONObject json = new JSONObject();
-        json.put("state", state.name());
-        json.put("key", abbreviate(getBuildKey(run, listener), MAX_FIELD_LENGTH));
-        json.put("name", abbreviate(getBuildName(run), MAX_FIELD_LENGTH));
-        json.put("description", abbreviate(getBuildDescription(run, state), MAX_FIELD_LENGTH));
-        json.put("url", abbreviate(getBuildUrl(run), MAX_URL_FIELD_LENGTH));
-        return json;
-    }
-
-    private static String abbreviate(String text, int maxWidth) {
-        if (text == null) {
-            return null;
-        }
-        if (maxWidth < 4) {
-            throw new IllegalArgumentException("Minimum abbreviation width is 4");
-        }
-        if (text.length() <= maxWidth) {
-            return text;
-        }
-        return text.substring(0, maxWidth - 3) + "...";
-    }
-
-    /**
      * Return the old-fashion build key
      *
      * @param run the run to notify Bitbucket of
@@ -1054,14 +850,13 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
         StringBuilder key = new StringBuilder();
 
         key.append(run.getParent().getName());
-        if (includeBuildNumberInKey
-                || getDescriptor().isIncludeBuildNumberInKey()) {
+    if (getIncludeBuildNumberInKey() || getDescriptor().getIncludeBuildNumberInKey()) {
             key.append('-').append(run.getNumber());
         }
-        key.append('-').append(getRootUrl());
+    key.append('-').append(getJenkinsRootUrl());
 
-        if (buildName != null && buildName.trim().length() > 0) {
-            key.append('-').append(buildName);
+    if (getBitbucketBuildName() != null && !getBitbucketBuildName().trim().isEmpty()) {
+      key.append('-').append(getBitbucketBuildName());
         }
 
         return key.toString();
@@ -1074,24 +869,24 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
      * @param run the run to notify Bitbucket of
      * @return the run key for the Bitbucket notification
      */
-    protected String getBuildKey(final Run<?, ?> run,
-                                 TaskListener listener) {
-
+  protected String getBuildKey(final Run<?, ?> run, TaskListener listener) {
         StringBuilder key = new StringBuilder();
 
-        if (prependParentProjectKey || getDescriptor().isPrependParentProjectKey()) {
-            if (null != run.getParent().getParent()) {
-                key.append(run.getParent().getParent().getFullName()).append('-');
+    if (getPrependJenkinsParentProjectKey() || getDescriptor().getPrependJenkinsParentProjectKey()) {
+      ItemGroup parent = run.getParent().getParent();
+      if(parent != null)
+      {
+          key.append(parent.getFullName()).append('-');
             }
         }
 
-        if (projectKey != null && projectKey.trim().length() > 0) {
+    if (getJenkinsProjectKey() != null && !getJenkinsProjectKey().trim().isEmpty()) {
             PrintStream logger = listener.getLogger();
             try {
                 if (!(run instanceof AbstractBuild<?, ?>)) {
-                    key.append(TokenMacro.expandAll(run, new FilePath(run.getRootDir()), listener, projectKey));
+          key.append(TokenMacro.expandAll(run, new FilePath(run.getRootDir()), listener, getJenkinsProjectKey()));
                 } else {
-                    key.append(TokenMacro.expandAll((AbstractBuild<?, ?>) run, listener, projectKey));
+          key.append(TokenMacro.expandAll((AbstractBuild<?, ?>) run, listener, getJenkinsProjectKey()));
                 }
             } catch (IOException | InterruptedException | MacroEvaluationException ioe) {
                 logger.println("Cannot expand build key from parameter. Processing with default build key");
@@ -1102,25 +897,29 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
             key.append(getDefaultBuildKey(run));
         }
 
-        return StringEscapeUtils.escapeEcmaScript(key.toString());
-    }
-
-    private static String idOf(Run<?, ?> run) {
-        return run != null ? run.getExternalizableId() : "(absent run)";
+    return StringEscapeUtils.escapeEcmaScript(key.toString());
     }
 
     /**
-     * Returns the build name to be pushed. This will select the specifically overwritten build name
-     * or get the build name from the {@link Run}.
+   * Returns the description of the run used for the Bitbucket notification.
+   * Uses the run description provided by the Jenkins job, if available.
      *
-     * @param run the run to notify Bitbucket of
-     * @return the name of the run
+   * @param run   the run to be described
+   * @param state the state of the run
+   * @return the description of the run
      */
-    protected String getBuildName(final Run<?, ?> run) {
-        if (buildName != null && buildName.trim().length() > 0) {
-            return buildName;
+  protected String getBuildDescription(final Run<?, ?> run, final BitbucketBuildState state) {
+    String runDescription = run.getDescription();
+
+    if (runDescription != null && !runDescription.trim().isEmpty()) {
+      return runDescription;
         } else {
-            return run.getFullDisplayName();
+      switch (state) {
+        case INPROGRESS:
+          return "building on Jenkins @ " + getJenkinsRootUrl();
+        default:
+          return "built by Jenkins @ " + getJenkinsRootUrl();
+      }
         }
     }
 
@@ -1140,32 +939,58 @@ public class StashNotifier extends Notifier implements SimpleBuildStep {
     }
 
     /**
-     * Returns the description of the run used for the Bitbucket notification.
-     * Uses the run description provided by the Jenkins job, if available.
+   * Returns the build name to be pushed. This will select the specifically overwritten build name
+   * or get the build name from the {@link Run}.
      *
-     * @param run   the run to be described
-     * @param state the state of the run
-     * @return the description of the run
+   * @param run the run to notify Bitbucket of
+   * @return the name of the run
      */
-    protected String getBuildDescription(
-            final Run<?, ?> run,
-            final StashBuildState state) {
+  protected String getBitbucketBuildName(final Run<?, ?> run) {
+    if (getBitbucketBuildName() != null && !getBitbucketBuildName().trim().isEmpty()) {
+      return getBitbucketBuildName();
+    } else {
+      return run.getFullDisplayName();
+    }
+  }
 
-        String runDescription = run.getDescription();
+  /**
+   * Returns the build state to be pushed. This will select the specifically overwritten build state
+   * or the current build state else.
+   *
+   * @param currentBuildStatus the state of the current build
+   * @return the current build status
+   */
+  protected BitbucketBuildState getPushedBuildStatus(BitbucketBuildState currentBuildStatus) {
+    if (getBuildStatus() != null) {
+      return getBuildStatus();
+    } else {
+      return currentBuildStatus;
+    }
+  }
 
-        if (runDescription != null
-                && runDescription.trim().length() > 0) {
+  private String expandBitbucketURL(Run<?, ?> run, final TaskListener listener) {
+    String url = getBitbucketServerBaseUrl();
+    DescriptorImpl descriptor = getDescriptor();
+    if (url == null || url.isEmpty()) {
+      url = descriptor.getBitbucketRootUrl();
+    }
 
-            return runDescription;
+    try {
+      if (!(run instanceof AbstractBuild<?, ?>)) {
+          url = TokenMacro.expandAll(run, new FilePath(run.getRootDir()), listener, url);
         } else {
-            switch (state) {
-                case INPROGRESS:
-                    return "building on Jenkins @ "
-                            + getRootUrl();
-                default:
-                    return "built by Jenkins @ "
-                            + getRootUrl();
+          url = TokenMacro.expandAll((AbstractBuild<?, ?>) run, listener, url);
             }
+
+    } catch (IOException | InterruptedException | MacroEvaluationException ex) {
+      PrintStream logger = listener.getLogger();
+      logger.println("Unable to expand Bitbucket server URL");
+      LOGGER.error("{} unable to expand Bitbucket server URL", idOf(run), ex);
         }
+    return url;
+  }
+
+  private static String idOf(Run<?, ?> run) {
+    return run != null ? run.getExternalizableId() : "(absent run)";
     }
 }

@@ -20,51 +20,55 @@ package org.jenkinsci.plugins.stashNotifier;
  */
 public final class NotificationResult {
 
-    /**
-     * true if and only if the notification was successful.
-     */
-    public final boolean indicatesSuccess;
+  /**
+   * true if and only if the notification was successful.
+   */
+  private final boolean indicatesSuccess;
 
-    /**
-     * the error message in case the notification was not successful or
-     * null, otherwise.
-     */
-    public final String message;
+  /**
+   * the error message in case the notification was not successful or
+   * null, otherwise.
+   */
+  private final String message;
 
-    /**
-     * returns a new NotificationResult instance indicating a successful
-     * notification.
-     *
-     * @return a new NotificationResult instance indicating a successful
-     * notification
-     */
-    public static NotificationResult newSuccess() {
-        return new NotificationResult(true, null);
-    }
+  public boolean getSuccess() {
+    return indicatesSuccess;
+  }
 
-    /**
-     * returns a new NotificationResult instance indicating a failed
-     * notification.
-     *
-     * @param message the message indicating why the notification failed
-     * @return a new NotificationResult instance indicating a successful
-     * notification
-     */
-    public static NotificationResult newFailure(String message) {
-        return new NotificationResult(false, message);
-    }
+  public String getMessage() {
+    return message;
+  }
+  /**
+   * returns a new NotificationResult instance indicating a successful
+   * notification.
+   *
+   * @return a new NotificationResult instance indicating a successful
+   * notification
+   */
+  public static NotificationResult newSuccess() {
+    return new NotificationResult(true, null);
+  }
 
-    /**
-     * default constructor
-     *
-     * @param initSuccess success flag
-     * @param initMessage message in case notification was not successful
-     */
-    protected NotificationResult(
-            final boolean initSuccess,
-            final String initMessage) {
+  /**
+   * returns a new NotificationResult instance indicating a failed
+   * notification.
+   *
+   * @param message the message indicating why the notification failed
+   * @return a new NotificationResult instance indicating a successful
+   * notification
+   */
+  public static NotificationResult newFailure(String message) {
+    return new NotificationResult(false, message);
+  }
 
-        indicatesSuccess = initSuccess;
-        message = initMessage;
-    }
+  /**
+   * default constructor
+   *
+   * @param initSuccess success flag
+   * @param initMessage message in case notification was not successful
+   */
+  NotificationResult(final boolean initSuccess, final String initMessage) {
+    indicatesSuccess = initSuccess;
+    message = initMessage;
+  }
 }

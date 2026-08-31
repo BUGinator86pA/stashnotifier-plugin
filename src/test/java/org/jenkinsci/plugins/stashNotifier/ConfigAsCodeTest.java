@@ -23,13 +23,13 @@ class ConfigAsCodeTest {
     void should_support_jcasc_from_yaml(JenkinsConfiguredWithCodeRule rule) {
         StashNotifier.DescriptorImpl stashNotifierConfig = rule.jenkins.getDescriptorByType(StashNotifier.DescriptorImpl.class);
 
-        assertThat(stashNotifierConfig.isConsiderUnstableAsSuccess(), equalTo(true));
+        assertThat(stashNotifierConfig.getConsiderUnstableAsSuccess(), equalTo(true));
         assertThat(stashNotifierConfig.getCredentialsId(), equalTo("bitbucket-credentials"));
-        assertThat(stashNotifierConfig.isDisableInprogressNotification(), equalTo(true));
-        assertThat(stashNotifierConfig.isIgnoreUnverifiedSsl(), equalTo(true));
-        assertThat(stashNotifierConfig.isIncludeBuildNumberInKey(), equalTo(true));
-        assertThat(stashNotifierConfig.isPrependParentProjectKey(), equalTo(true));
-        assertThat(stashNotifierConfig.getStashRootUrl(), equalTo("https://my.company.intranet/bitbucket"));
+        assertThat(stashNotifierConfig.getDisableInProgressNotification(), equalTo(true));
+        assertThat(stashNotifierConfig.getIgnoreUnverifiedSsl(), equalTo(true));
+        assertThat(stashNotifierConfig.getIncludeBuildNumberInKey(), equalTo(true));
+        assertThat(stashNotifierConfig.getPrependJenkinsParentProjectKey(), equalTo(true));
+        assertThat(stashNotifierConfig.getBitbucketRootUrl(), equalTo("https://my.company.intranet/bitbucket"));
     }
 
     @Test

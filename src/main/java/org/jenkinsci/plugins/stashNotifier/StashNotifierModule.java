@@ -4,11 +4,17 @@ import com.google.inject.AbstractModule;
 import com.google.inject.Provides;
 import hudson.Extension;
 import hudson.ExtensionList;
+import org.jenkinsci.plugins.stashNotifier.NotifierSelectors.DefaultHttpNotifierSelector;
+import org.jenkinsci.plugins.stashNotifier.NotifierSelectors.HttpNotifierSelector;
+import org.jenkinsci.plugins.stashNotifier.Notifiers.BitbucketCloudHttpNotifier;
+import org.jenkinsci.plugins.stashNotifier.Notifiers.StashHttpNotifier;
+import org.jenkinsci.plugins.stashNotifier.Notifiers.BitbucketHttpNotifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import jakarta.inject.Named;
 import jakarta.inject.Singleton;
+
 import java.util.List;
 
 @Extension
@@ -22,15 +28,8 @@ public class StashNotifierModule extends AbstractModule {
     @Provides
     @Singleton
     @StashNotifierDefault
-    HttpNotifier providesDefaultHttpNotifier() {
-        return new DefaultApacheHttpNotifier();
-    }
-
-    @Provides
-    @Singleton
-    @StashNotifierDefault
-    HttpNotifierSelector providesDefaultApacheHttpNotifierSelector(@StashNotifierDefault HttpNotifier httpNotifier) {
-        return new DefaultHttpNotifierSelector(httpNotifier);
+    HttpNotifierSelector providesDefaultApacheHttpNotifierSelector() {
+        return new DefaultHttpNotifierSelector(new StashHttpNotifier(), new BitbucketHttpNotifier(), new BitbucketCloudHttpNotifier());
     }
 
     @Provides

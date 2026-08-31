@@ -2,8 +2,8 @@ package org.jenkinsci.plugins.stashNotifier;
 
 import com.cloudbees.plugins.credentials.CredentialsProvider;
 import hudson.model.AbstractProject;
+import hudson.model.Descriptor;
 import hudson.model.Item;
-import hudson.model.Descriptor.FormException;
 import hudson.util.FormValidation;
 import hudson.util.ListBoxModel;
 import jenkins.model.Jenkins;
@@ -37,7 +37,7 @@ import static org.mockito.Mockito.when;
  * Created by Vlad Medvedev on 27.01.2016.
  * vladislav.medvedev@devfactory.com
  */
-class DescriptorImplTest {
+public class DescriptorImplTest {
 
     /**
      * Class under test.
@@ -63,9 +63,10 @@ class DescriptorImplTest {
         json.put("disableInprogressNotification", "true");
         json.put("ignoreUnverifiedSsl", "true");
         json.put("includeBuildNumberInKey", "true");
-        json.put("prependParentProjectKey", "true");
-        json.put("projectKey", "JEN");
-        json.put("stashRootUrl", "https://my.company.intranet/bitbucket");
+        json.put("prependJenkinsParentProjectKey", "true");
+        json.put("disableInProgressNotification", "true");
+        json.put("jenkinsProjectKey", "JEN");
+        json.put("bitbucketRootUrl", "https://my.company.intranet/bitbucket");
 
         desc = spy(new StashNotifier.DescriptorImpl(false));
     }
@@ -77,7 +78,7 @@ class DescriptorImplTest {
     }
 
     @Test
-    void testConfigure() throws FormException {
+    void testConfigure() throws Descriptor.FormException {
         //given
         doNothing().when(desc).save();
 
@@ -98,12 +99,12 @@ class DescriptorImplTest {
         //then
         assertThat(desc.isApplicable(AbstractProject.class), is(true));
         assertThat(desc.getCredentialsId(), is("bitbucket-credentials"));
-        assertThat(desc.isDisableInprogressNotification(), is(true));
+        assertThat(desc.getDisableInProgressNotification(), is(true));
         assertThat(desc.getDisplayName(), is("Notify Bitbucket Instance"));
-        assertThat(desc.isIncludeBuildNumberInKey(), is(true));
-        assertThat(desc.isIgnoreUnverifiedSsl(), is(true));
-        assertThat(desc.isPrependParentProjectKey(), is(true));
-        assertThat(desc.getStashRootUrl(), is("https://my.company.intranet/bitbucket"));
+        assertThat(desc.getIncludeBuildNumberInKey(), is(true));
+        assertThat(desc.getIgnoreUnverifiedSsl(), is(true));
+        assertThat(desc.getPrependJenkinsParentProjectKey(), is(true));
+        assertThat(desc.getBitbucketRootUrl(), is("https://my.company.intranet/bitbucket"));
     }
 
     @Test
@@ -153,19 +154,19 @@ class DescriptorImplTest {
     }
 
     @Test
-    void test_doCheckStashServerBaseUrl_empty() {
+    void test_doCheckBitbucketServerBaseUrl_empty() {
         //when
-        desc.setStashRootUrl("");
-        FormValidation listBoxModel = desc.doCheckStashServerBaseUrl("");
+        desc.setBitbucketRootUrl("");
+        FormValidation listBoxModel = desc.doCheckBitbucketServerBaseUrl("", false);
 
         //then
         assertThat(listBoxModel.kind, is(FormValidation.Kind.ERROR));
     }
 
     @Test
-    void test_doCheckStashServerBaseUrl() {
+    public void test_doCheckBitbucketServerBaseUrl() {
         //when
-        FormValidation listBoxModel = desc.doCheckStashServerBaseUrl("https://my.company.intranet/bitbucket");
+        FormValidation listBoxModel = desc.doCheckBitbucketServerBaseUrl("https://my.company.intranet/bitbucket", false);
 
         //then
         assertThat(listBoxModel.kind, is(FormValidation.Kind.OK));

@@ -8,20 +8,26 @@ import edu.umd.cs.findbugs.annotations.CheckForNull;
  * notification to be sent.
  */
 public class NotificationSettings {
-    private final boolean ignoreUnverifiedSSL;
-    private final Credentials credentials;
+  private final boolean useBitbucketCloud;
+  private final boolean ignoreUnverifiedSSL;
+  private final Credentials credentials;
 
-    public NotificationSettings(boolean ignoreUnverifiedSSL, Credentials credentials) {
-        this.ignoreUnverifiedSSL = ignoreUnverifiedSSL;
-        this.credentials = credentials;
-    }
+  public NotificationSettings(boolean useBitbucketCloud, boolean ignoreUnverifiedSSL, Credentials credentials) {
+    this.useBitbucketCloud = useBitbucketCloud;
+    this.ignoreUnverifiedSSL = ignoreUnverifiedSSL;
+    this.credentials = credentials;
+  }
 
-    public boolean isIgnoreUnverifiedSSL() {
-        return ignoreUnverifiedSSL;
-    }
+  public boolean getUseBitbucketCloud() {
+    return useBitbucketCloud;
+  }
 
-    @CheckForNull
-    public Credentials getCredentials() {
-        return credentials;
-    }
+  public boolean getIgnoreUnverifiedSSL() {
+    return ignoreUnverifiedSSL;
+  }
+
+  @CheckForNull
+  public Credentials getCredentials() {
+    return credentials;
+  }
 }

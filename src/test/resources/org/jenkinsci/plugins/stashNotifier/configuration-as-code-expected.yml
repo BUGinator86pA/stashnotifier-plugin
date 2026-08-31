@@ -1,7 +1,8 @@
+bitbucketRootUrl: "https://my.company.intranet/bitbucket"
 considerUnstableAsSuccess: true
 credentialsId: "bitbucket-credentials"
-disableInprogressNotification: true
+disableInProgressNotification: true
 ignoreUnverifiedSsl: true
 includeBuildNumberInKey: true
-prependParentProjectKey: true
-stashRootUrl: "https://my.company.intranet/bitbucket"
+prependJenkinsParentProjectKey: true
+useBitbucketCloud: false

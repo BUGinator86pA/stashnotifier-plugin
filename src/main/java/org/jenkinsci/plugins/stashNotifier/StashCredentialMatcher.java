@@ -13,7 +13,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
  * A very simple matcher to ensure we only show username/password or certificate credentials
  */
 public class StashCredentialMatcher implements CredentialsMatcher {
-    public boolean matches(@NonNull Credentials credentials) {
-        return (credentials instanceof CertificateCredentials) || (credentials instanceof UsernamePasswordCredentials || (credentials instanceof StringCredentials));
-    }
+  public boolean matches(@NonNull Credentials credentials) {
+    return (credentials instanceof CertificateCredentials) || (credentials instanceof UsernamePasswordCredentials || (credentials instanceof StringCredentials));
+  }
 }
